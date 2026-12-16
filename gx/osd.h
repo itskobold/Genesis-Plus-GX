@@ -36,6 +36,11 @@
 
 #define DEFAULT_PATH  "/genplus"
 
+/* Saves (SRAM, save states and their screenshots, Mega CD backup RAM) go to the USB drive when
+   one is mounted, kept with the console's other saves: usb:/genplus/saves. Else, as before,
+   DEFAULT_PATH/saves on the device it runs from. Set once in main(). */
+extern char SAVE_PATH[16];
+
 /*************************************************/
 /* required by Genesis Plus GX core              */
 /*************************************************/
@@ -52,10 +57,10 @@
 #define SK_ROM        config.sys_rom[10]
 #define SK_UPMEM      config.sys_rom[11]
 
-#define CD_BRAM_US    "/genplus/saves/cd/scd_U.brm"
-#define CD_BRAM_EU    "/genplus/saves/cd/scd_E.brm"
-#define CD_BRAM_JP    "/genplus/saves/cd/scd_J.brm"
-#define CART_BRAM     "/genplus/saves/cd/cart.brm"
+#define CD_BRAM_US    "/saves/cd/scd_U.brm"	/* below SAVE_PATH */
+#define CD_BRAM_EU    "/saves/cd/scd_E.brm"
+#define CD_BRAM_JP    "/saves/cd/scd_J.brm"
+#define CART_BRAM     "/saves/cd/cart.brm"
 
 /*********************************************************/
 /* implemented by Genesis Plus GX core (GC/Wii specific) */

@@ -343,6 +343,8 @@ void shutdown(void)
  *  M A I N
  *
  ***************************************************************************/
+char SAVE_PATH[16] = DEFAULT_PATH;
+
 int main (int argc, char *argv[])
 {
 #ifdef HW_RVL
@@ -397,35 +399,57 @@ int main (int argc, char *argv[])
     }
 #endif
 
+#ifdef HW_RVL
+    /* saves on the USB drive when there is one: fatInitDefault may have mounted the SD before a
+       drive answered, so give it a moment */
+    for (retry = 0; retry < 12; retry++)
+    {
+      DIR *usb = opendir("usb:/");
+      if (usb)
+      {
+        closedir(usb);
+        strcpy(SAVE_PATH, "usb:/Genesis");// named for the console, like the other emulators' folders
+        break;
+      }
+      if (fatMountSimple("usb", &__io_usbstorage))
+        continue;
+      usleep(250000);
+    }
+#endif
+
     /* base directory */
     char pathname[MAXPATHLEN];
     sprintf (pathname, DEFAULT_PATH);
     DIR *dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
+    sprintf (pathname, "%s", SAVE_PATH);
+    dir = opendir(pathname);
+    if (dir) closedir(dir);
+    else mkdir(pathname,S_IRWXU);
 
     /* default SRAM & Savestate files directories */ 
-    sprintf (pathname, "%s/saves",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
-    sprintf (pathname, "%s/saves/md",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves/md",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
-    sprintf (pathname, "%s/saves/ms",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves/ms",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
-    sprintf (pathname, "%s/saves/gg",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves/gg",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
-    sprintf (pathname, "%s/saves/sg",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves/sg",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);
-    sprintf (pathname, "%s/saves/cd",DEFAULT_PATH);
+    sprintf (pathname, "%s/saves/cd",SAVE_PATH);
     dir = opendir(pathname);
     if (dir) closedir(dir);
     else mkdir(pathname,S_IRWXU);

@@ -3432,7 +3432,7 @@ static int savemenu(void)
       if (!config.s_device && slot && slots[slot].valid)
       {
         /* open screenshot file */
-        sprintf (filename, "%s/saves/%s__%d.png", DEFAULT_PATH, rom_filename, slot - 1);
+        sprintf (filename, "%s/saves/%s__%d.png", SAVE_PATH, rom_filename, slot - 1);
         snap = fopen(filename, "rb");
         if (snap)
         {
