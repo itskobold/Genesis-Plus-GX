@@ -343,7 +343,7 @@ void shutdown(void)
  *  M A I N
  *
  ***************************************************************************/
-char SAVE_PATH[16] = DEFAULT_PATH;
+char SAVE_PATH[32] = DEFAULT_PATH;
 
 int main (int argc, char *argv[])
 {
@@ -408,7 +408,8 @@ int main (int argc, char *argv[])
       if (usb)
       {
         closedir(usb);
-        strcpy(SAVE_PATH, "usb:/Genesis");// named for the console, like the other emulators' folders
+        strcpy(SAVE_PATH, "usb:/WII SAVES/Genesis");// named for the console, in WII SAVES with the loader's other saves
+        mkdir("usb:/WII SAVES", S_IRWXU);
         break;
       }
       if (fatMountSimple("usb", &__io_usbstorage))

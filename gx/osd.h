@@ -37,9 +37,9 @@
 #define DEFAULT_PATH  "/genplus"
 
 /* Saves (SRAM, save states and their screenshots, Mega CD backup RAM) go to the USB drive when
-   one is mounted, kept with the console's other saves: usb:/genplus/saves. Else, as before,
+   one is mounted, kept with the loader's other saves: usb:/WII SAVES/Genesis/saves. Else, as before,
    DEFAULT_PATH/saves on the device it runs from. Set once in main(). */
-extern char SAVE_PATH[16];
+extern char SAVE_PATH[32];
 
 /*************************************************/
 /* required by Genesis Plus GX core              */
