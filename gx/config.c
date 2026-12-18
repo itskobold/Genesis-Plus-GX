@@ -314,6 +314,13 @@ void config_default(void)
     GUI_WaitPrompt("Warning","Default Settings restored");
     gx_input_SetDefault();
   }
+  /* controller mappings saved before the current defaults (no fast-forward, one way into the
+     menu, the Classic Controller's top row): the ones never changed get the new defaults,
+     the rest stay as they were */
+  else if (!gx_input_KeymapsCurrent())
+  {
+    gx_input_MigrateKeymaps();
+  }
 
   /* default emulated inputs */
   input.system[0] = SYSTEM_GAMEPAD;

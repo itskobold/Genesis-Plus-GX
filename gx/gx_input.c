@@ -45,6 +45,7 @@
 
 #ifdef HW_RVL
 #include <ogc/usbmouse.h>
+#include <ogc/lwp_watchdog.h>
 #include "wiidrc.h"
 #endif
 
@@ -70,6 +71,9 @@
 #define KEY_BUTTONZ 6
 #define KEY_MODE    7
 #define KEY_MENU    8
+
+/* in pad_keymap[0][KEY_MENU]: no PAD button uses 0x8000 */
+#define KEYMAP_DEFAULTS_TAG 0x8001
 
 #ifdef HW_RVL
 
@@ -183,36 +187,99 @@ static void pad_config(int chan, int first_key, int last_key)
     PAD_ScanPads();
   }
 
-  /* Configurable menu key */
-  GUI_MsgBoxUpdate(0,"Press key(s) for MENU");
-
-  /* reset key combo */
-  config.pad_keymap[chan][KEY_MENU] = 0;
-
-  /* wait for user input */
-  p = 0;
-  while (!p)
-  {
-    /* update PAD status */
-    VIDEO_WaitVSync();
-    PAD_ScanPads();
-    p = PAD_ButtonsHeld(chan);
-  }
-
-  /* register keys until none are pressed anymore */
-  while (p)
-  {
-    /* update key combo */
-    config.pad_keymap[chan][KEY_MENU] |= p;
-
-    /* update PAD status */
-    VIDEO_WaitVSync();
-    PAD_ScanPads();
-    p = PAD_ButtonsHeld(chan);
-  }
+  /* no menu key to set: the menu is Start + Z held for 1 s (gc_combo_filter) */
 
   /* re-enable background PAD scanning and exit */
   inputs_disabled = 0;
+}
+
+/* The GameCube pad's way into the menu: hold Start + Z for 1 second (Wii Remotes, Classic
+   Controllers and a DS4 use Home / PS). Start and Z are held back for a short window when
+   pressed; pressed together within it, the game sees neither while they are held, so opening
+   the menu never presses Start or Mode. Alone, each reaches the game once the window is over,
+   or as a short tap if it was let go within it. No controller fast-forwards. */
+#define GC_COMBO_HOLDBACK_MS 100
+#define GC_COMBO_MENU_MS     1000
+#define GC_COMBO_TAP_FRAMES  3
+
+typedef struct
+{
+  u8 held[2];
+  u64 pressed_at[2];
+  u8 tap[2];
+  u8 together;
+  u8 both_held;
+  u64 both_since;
+  u8 menu_fired;
+} gc_combo_t;
+
+static gc_combo_t gc_combo[4];
+
+static u16 gc_combo_filter(gc_combo_t *c, u16 p, int *menu)
+{
+  static const u16 bit[2] = { PAD_BUTTON_START, PAD_TRIGGER_Z };
+  u64 now = gettime();
+  u16 out;
+  int k;
+
+  for (k=0; k<2; k++)
+  {
+    int down = (p & bit[k]) != 0;
+    if (down && !c->held[k])
+    {
+      c->held[k] = 1;
+      c->pressed_at[k] = now;
+      /* the other one still inside its window: pressed together */
+      if (c->held[1-k] && diff_msec(c->pressed_at[1-k], now) < GC_COMBO_HOLDBACK_MS)
+        c->together = 1;
+    }
+    else if (!down && c->held[k])
+    {
+      c->held[k] = 0;
+      /* let go within the window, alone: a tap */
+      if (!c->together && diff_msec(c->pressed_at[k], now) < GC_COMBO_HOLDBACK_MS)
+        c->tap[k] = GC_COMBO_TAP_FRAMES;
+    }
+  }
+
+  /* the menu: both held for 1 s, once per hold */
+  if (c->held[0] && c->held[1])
+  {
+    if (!c->both_held)
+    {
+      c->both_held = 1;
+      c->both_since = now;
+    }
+    else if (!c->menu_fired && diff_msec(c->both_since, now) >= GC_COMBO_MENU_MS)
+    {
+      c->menu_fired = 1;
+      c->together = 1;
+      *menu = 1;
+    }
+  }
+  else
+  {
+    c->both_held = 0;
+    c->menu_fired = 0;
+  }
+  if (!c->held[0] && !c->held[1])
+    c->together = 0;
+
+  out = p & ~(PAD_BUTTON_START | PAD_TRIGGER_Z);
+  for (k=0; k<2; k++)
+  {
+    int on = 0;
+    if (c->held[k])
+      on = !c->together && diff_msec(c->pressed_at[k], now) >= GC_COMBO_HOLDBACK_MS;
+    else if (c->tap[k])
+    {
+      on = 1;
+      c->tap[k]--;
+    }
+    if (on)
+      out |= bit[k];
+  }
+  return out;
 }
 
 static void pad_update(s8 chan, u8 i)
@@ -221,27 +288,14 @@ static void pad_update(s8 chan, u8 i)
   u16 p = PAD_ButtonsHeld(chan);
   s8 x  = PAD_StickX (chan);
   s8 y  = PAD_StickY (chan);
+  int menu = 0;
 
   /* Retrieve current key mapping */
   u16 *pad_keymap = config.pad_keymap[chan];
 
-  /* Default fast-forward key combo */
-  if ((p & PAD_TRIGGER_R) && (PAD_ButtonsDown(0) & PAD_BUTTON_START))
-  {
-    audioSync ^= AUDIO_WAIT;
-    videoSync = (audioSync && config.vsync && (gc_pal != vdp_pal)) ? VIDEO_WAIT : 0;
-    return;
-  }
-
-  /* User configurable menu combo */
-  if ((p & pad_keymap[KEY_MENU]) == pad_keymap[KEY_MENU])
-  {
-    ConfigRequested = 1;
-    return;
-  }
-
-  /* Default menu key (right analog stick if not needed by emulated device) */
-  if ((input.dev[i] < DEVICE_XE_1AP) && (PAD_SubStickX(chan) > ANALOG_SENSITIVITY))
+  /* the menu: Start + Z held for 1 s (the game sees what the filter lets through) */
+  p = gc_combo_filter(&gc_combo[chan], p, &menu);
+  if (menu)
   {
     ConfigRequested = 1;
     return;
@@ -833,48 +887,7 @@ static void wpad_config(u8 exp, int chan, int first_key, int last_key)
     }
   }
 
-  /* Configurable menu key */
-  GUI_MsgBoxUpdate(0,"Press key(s) for MENU");
-
-  /* reset key combo */
-  config.wpad_keymap[4*exp + chan][KEY_MENU] = 0;
-
-  /* wait for user input */
-  p = 0;
-  while (!p)
-  {
-    VIDEO_WaitVSync();
-    if (exp <= WPAD_EXP_CLASSIC)
-    {
-      WPAD_ScanPads();
-      p = WPAD_ButtonsHeld(chan);
-    }
-    else
-    {
-      WiiDRC_ScanPads();
-      p = WiiDRC_ButtonsHeld();
-    }
-  }
-
-  /* register keys until none are pressed anymore */
-  while (p)
-  {
-    /* update key combo */
-    config.wpad_keymap[4*exp + chan][KEY_MENU] |= p;
-
-    /* update WPAD status */
-    VIDEO_WaitVSync();
-    if (exp <= WPAD_EXP_CLASSIC)
-    {
-      WPAD_ScanPads();
-      p = WPAD_ButtonsHeld(chan);
-    }
-    else
-    {
-      WiiDRC_ScanPads();
-      p = WiiDRC_ButtonsHeld();
-    }
-  }
+  /* no menu key to set: the menu is Home (PS on a DS4) */
 
   /* re-enable background WPAD scanning and exit */
   inputs_disabled = 0;
@@ -905,17 +918,6 @@ static void wpad_update(s8 chan, u8 i, u32 exp)
 
     p = WiiDRC_ButtonsHeld();
 
-    /* Default fast-forward key combo */
-    if (WiiDRC_ButtonsDown() & WIIDRC_BUTTON_HOME)
-    {
-      if (p & WIIDRC_BUTTON_MINUS)
-      {
-        audioSync ^= AUDIO_WAIT;
-        videoSync = (audioSync && config.vsync && (gc_pal != vdp_pal)) ? VIDEO_WAIT : 0;
-        return;
-      }
-    }
-
     /* Left Analog Stick */
     x = (WiiDRC_lStickX() * 128) / 75;
     y = (WiiDRC_lStickY() * 128) / 75;
@@ -934,8 +936,8 @@ static void wpad_update(s8 chan, u8 i, u32 exp)
   /* Retrieve current key mapping */
   u32 *wpad_keymap = config.wpad_keymap[4*exp + chan];
 
-  /* User configurable menu combo */
-  if ((p & wpad_keymap[KEY_MENU]) == wpad_keymap[KEY_MENU])
+  /* the menu: Home (PS on a DS4), nothing else */
+  if (p & ((exp > WPAD_EXP_CLASSIC) ? WIIDRC_BUTTON_HOME : (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)))
   {
     ConfigRequested = 1;
     return;
@@ -1517,6 +1519,36 @@ int gx_input_FindDevices(void)
   return found;
 }
 
+/* The menu keys aren't used any more (Home / PS, or Start + Z held on a GameCube pad), so the
+   GameCube pad's slot tells which defaults the saved key mappings were made with. Raise
+   KEYMAP_DEFAULTS_TAG when the default mappings change. */
+int gx_input_KeymapsCurrent(void)
+{
+  return config.pad_keymap[0][KEY_MENU] == KEYMAP_DEFAULTS_TAG;
+}
+
+/* Key mappings saved before the current defaults: the ones still at the old defaults get the
+   new ones (the Classic Controller's top row); everything changed by hand is kept */
+void gx_input_MigrateKeymaps(void)
+{
+  int i;
+  for (i=0; i<4; i++)
+  {
+    config.pad_keymap[i][KEY_MENU] = KEYMAP_DEFAULTS_TAG;
+#ifdef HW_RVL
+    uint32 *cc = config.wpad_keymap[4*WPAD_EXP_CLASSIC + i];
+    if ((cc[KEY_BUTTONX] == WPAD_CLASSIC_BUTTON_ZL) &&
+        (cc[KEY_BUTTONY] == WPAD_CLASSIC_BUTTON_ZR) &&
+        (cc[KEY_BUTTONZ] == WPAD_CLASSIC_BUTTON_X))
+    {
+      cc[KEY_BUTTONX] = WPAD_CLASSIC_BUTTON_FULL_L;
+      cc[KEY_BUTTONY] = WPAD_CLASSIC_BUTTON_X;
+      cc[KEY_BUTTONZ] = WPAD_CLASSIC_BUTTON_FULL_R;
+    }
+#endif
+  }
+}
+
 void gx_input_SetDefault(void)
 {
   int i,j;
@@ -1533,7 +1565,7 @@ void gx_input_SetDefault(void)
     config.pad_keymap[i][KEY_BUTTONY] = PAD_BUTTON_Y;
     config.pad_keymap[i][KEY_BUTTONZ] = PAD_TRIGGER_R;
     config.pad_keymap[i][KEY_MODE]    = PAD_TRIGGER_Z;
-    config.pad_keymap[i][KEY_MENU]    = PAD_TRIGGER_Z | PAD_BUTTON_RIGHT;
+    config.pad_keymap[i][KEY_MENU]    = KEYMAP_DEFAULTS_TAG; /* no menu key: see gx_input_KeymapsCurrent */
   }
 
 #ifdef HW_RVL
@@ -1566,9 +1598,10 @@ void gx_input_SetDefault(void)
     config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONB] = WPAD_CLASSIC_BUTTON_B;
     config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONC] = WPAD_CLASSIC_BUTTON_A;
     config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_START]   = WPAD_CLASSIC_BUTTON_PLUS;
-    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONX] = WPAD_CLASSIC_BUTTON_ZL;
-    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONY] = WPAD_CLASSIC_BUTTON_ZR;
-    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONZ] = WPAD_CLASSIC_BUTTON_X;
+    /* the 6-button pad's top row X-Y-Z on L, x, R (a DS4: L1, triangle, R1) */
+    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONX] = WPAD_CLASSIC_BUTTON_FULL_L;
+    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONY] = WPAD_CLASSIC_BUTTON_X;
+    config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_BUTTONZ] = WPAD_CLASSIC_BUTTON_FULL_R;
     config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_MODE]    = WPAD_CLASSIC_BUTTON_MINUS;
     config.wpad_keymap[4*WPAD_EXP_CLASSIC + i][KEY_MENU]    = WPAD_CLASSIC_BUTTON_HOME;
 
@@ -1850,17 +1883,9 @@ void gx_input_UpdateEmu(void)
   /* Update Wii controllers status */
   WPAD_ScanPads();
 
-  /* Default Wii controller menu keys */
+  /* Default Wii controller menu key (no fast-forward combo) */
   if (WPAD_ButtonsDown(0) & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME))
   {
-    /* Default fast-forward key combo */
-    if (WPAD_ButtonsHeld(0) & (WPAD_BUTTON_MINUS | WPAD_CLASSIC_BUTTON_MINUS))
-    {
-      audioSync ^= AUDIO_WAIT;
-      videoSync = (audioSync && config.vsync && (gc_pal != vdp_pal)) ? VIDEO_WAIT : 0;
-      return;
-    }
-
     /* Return to main menu */
     ConfigRequested = 1;
     return;
